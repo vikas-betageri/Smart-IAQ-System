@@ -1,0 +1,8 @@
+{
+  "name": "Smart IAQ",
+  "description": "Companion web application for Smart Indoor Air Quality monitors tracking PM2.5, VOC, and CO2 levels with threshold alerts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
