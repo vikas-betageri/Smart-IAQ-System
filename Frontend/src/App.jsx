@@ -28,7 +28,8 @@ import { AdminDashboardView } from './components/AdminDashboardView.jsx';
 import { CommerceAdminView } from './components/CommerceAdminView.jsx';
 import { HelpView } from './components/HelpView.jsx';
 import { LanguageSelect, LoadingSkeleton, ThemeToggleButton } from './components/SharedUI.jsx';
-import { MobileAppActionCard, MobileInstallGuideModal, OfflineIndicator } from './components/PWAUI.jsx';
+import { MobileAppActionCard, MobileInstallGuideModal, NotificationPermissionPrompt, OfflineIndicator } from './components/PWAUI.jsx';
+import { MobileBottomNav } from './components/MobileBottomNav.jsx';
 import { Storefront } from './components/Storefront.jsx';
 
 function readStoredPref(key, fallback) {
@@ -71,8 +72,10 @@ function SmartIAQShell({
 }) {
   const { t } = useI18n();
   const [page, setPage] = useState(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'alerts') {
-      return 'alerts';
+    if (typeof window !== 'undefined') {
+      const requested = new URLSearchParams(window.location.search).get('view');
+      const allowed = ['dashboard', 'devices', 'history', 'alerts', 'settings', 'help', 'admin', 'commerce'];
+      if (requested && allowed.includes(requested)) return requested;
     }
     return 'dashboard';
   });
@@ -96,6 +99,16 @@ function SmartIAQShell({
 
   useEffect(() => {
     if (user) {
+      const requested = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('view') : null;
+      const allowed = ['dashboard', 'devices', 'history', 'alerts', 'settings', 'help', 'admin', 'commerce'];
+      if (requested && allowed.includes(requested)) {
+        if ((requested === 'admin' || requested === 'commerce') && user.role !== 'admin') {
+          setPage('dashboard');
+        } else {
+          setPage(requested);
+        }
+        return;
+      }
       setPage(user.role === 'admin' ? 'admin' : 'dashboard');
     }
   }, [user?.id]);
@@ -383,71 +396,21 @@ function SmartIAQShell({
               devices={devices}
               onDataMutated={() => loadWorkspaceData()}
               timezone={timezone}
+              pwaInstall={pwaInstall}
+              pushState={pushState}
             />
           )}
         </main>
       </div>
 
       {/* Mobile & Tablet Fixed Bottom Tab Navigation (<1024px) */}
-      <nav
-        aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-[#111113]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#222226] grid grid-cols-6 items-center"
-      >
-        {[
-          { key: 'dashboard', label: t('nav.dashboardShort'), icon: LayoutDashboard },
-          { key: 'devices', label: t('nav.devicesShort'), icon: Cpu },
-          { key: 'history', label: t('nav.history'), icon: BarChart3 },
-          { key: 'alerts', label: t('nav.alerts'), icon: Bell, badge: unreadAlertsCount },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = page === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => navigate(tab.key)}
-              className={`relative h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
-                active ? 'text-[#0F6B52] dark:text-emerald-400' : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100'
-              }`}
-            >
-              <Icon className="w-5 h-5" aria-hidden="true" />
-              <span className="truncate max-w-full px-0.5">{tab.label}</span>
-              {tab.badge > 0 && (
-                <span className="absolute top-1.5 right-3 font-mono-num text-[10px] font-bold px-1 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300">
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-
-        <a
-          href="/store"
-          className="relative h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100"
-        >
-          <ShoppingBag className="w-5 h-5" aria-hidden="true" />
-          <span className="truncate max-w-full px-0.5">Shop</span>
-        </a>
-
-        <button
-          type="button"
-          onClick={() => setMobileMoreOpen(true)}
-          className={`relative h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
-            page === 'settings' || page === 'help' || page === 'admin' || page === 'commerce'
-              ? 'text-[#0F6B52] dark:text-emerald-400'
-              : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100'
-          }`}
-        >
-          <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
-          <span>{t('nav.more')}</span>
-          {(!pwaInstall.isInstalled || !pushState.isEnabled) && (
-            <span
-              aria-hidden="true"
-              className="absolute top-2 right-4 w-2 h-2 rounded-full bg-[#0F6B52] dark:bg-emerald-400"
-            />
-          )}
-        </button>
-      </nav>
+      <MobileBottomNav
+        activeTab={page}
+        unreadAlertsCount={unreadAlertsCount}
+        showDotOnMore={!pwaInstall.isInstalled || !pushState.isEnabled}
+        onSelectTab={navigate}
+        onOpenMore={() => setMobileMoreOpen(true)}
+      />
 
       {/* Mobile "More" Bottom Sheet (opened by 5th mobile nav button) */}
       {mobileMoreOpen && (
@@ -527,6 +490,11 @@ function SmartIAQShell({
           </div>
         </div>
       )}
+
+      <NotificationPermissionPrompt
+        pushState={pushState}
+        onOpenInstallGuide={pwaInstall.openInstallModal}
+      />
 
       <MobileInstallGuideModal
         open={pwaInstall.installModalOpen}

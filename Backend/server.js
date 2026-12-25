@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { connectDatabase } from './server/db.js';
-import { ensureProductCatalog, removeDemoData } from './server/seed.js';
+import { ensureAdminMonitorAndReadings, ensureProductCatalog, removeDemoData } from './server/seed.js';
 import { ensureAdminAccount } from './server/admin.js';
 import { createApiRouter } from './server/routes/api.js';
 import { initVapidKeys } from './server/push.js';
@@ -27,6 +27,7 @@ async function startServer() {
   await ensureProductCatalog();
   await expirePendingOrders();
   await ensureAdminAccount();
+  await ensureAdminMonitorAndReadings();
   initVapidKeys();
 
   const app = express();

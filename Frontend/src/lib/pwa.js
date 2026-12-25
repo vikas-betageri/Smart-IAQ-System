@@ -171,8 +171,24 @@ async function showLocalNotification(title, body, data = {}) {
   return false;
 }
 
+function requestPermissionCompatible() {
+  return new Promise((resolve) => {
+    try {
+      const maybePromise = Notification.requestPermission((result) => resolve(result));
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(resolve).catch(() => resolve('denied'));
+      }
+    } catch {
+      resolve('denied');
+    }
+  });
+}
+
 export function usePushNotifications({ user, onPreferencesUpdated }) {
   const notificationsSupported = typeof window !== 'undefined' && 'Notification' in window;
+  const isIOS = detectIOS();
+  const isStandalone = getStandaloneStatus();
+  const needsIOSHomeScreenForPush = isIOS && !isStandalone && !notificationsSupported;
   const pushManagerSupported =
     notificationsSupported && 'serviceWorker' in navigator && 'PushManager' in window;
 
@@ -185,6 +201,7 @@ export function usePushNotifications({ user, onPreferencesUpdated }) {
   const [error, setError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const seenAlertIdsRef = useRef(null);
+  const vapidKeyRef = useRef(null);
 
   const syncStatus = useCallback(async () => {
     if (!user) {
@@ -196,9 +213,13 @@ export function usePushNotifications({ user, onPreferencesUpdated }) {
       setPermission(Notification.permission);
     }
     try {
-      const reg = await getReadySWWithTimeout(1200);
+      const reg = await getReadySWWithTimeout(1500);
       const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
-      const serverStatus = await api.get('/push/status');
+      const [serverStatus, keyRes] = await Promise.all([
+        api.get('/push/status'),
+        api.get('/push/public-key').catch(() => null),
+      ]);
+      if (keyRes?.publicKey) vapidKeyRef.current = keyRes.publicKey;
       setSubscriptionsCount(serverStatus.subscriptionsCount || 0);
       setIsSubscribed(Boolean(sub) || (Boolean(user.preferences?.pushAlerts) && serverStatus.subscriptionsCount > 0));
     } catch {
@@ -211,37 +232,64 @@ export function usePushNotifications({ user, onPreferencesUpdated }) {
   }, [syncStatus]);
 
   const enableMobileNotifications = useCallback(async () => {
-    if (!notificationsSupported) {
-      setError('Notifications are not supported in this browser.');
+    if (isIOS && !isStandalone && !notificationsSupported) {
+      setError('On iPhone/iPad, tap Share → Add to Home Screen, then open Smart IAQ from your Home Screen to allow notifications.');
       return false;
     }
-    setBusy(true);
+    if (!notificationsSupported) {
+      setError('Notifications are not supported in this browser. Try Chrome on Android or Safari (Home Screen) on iOS.');
+      return false;
+    }
+
     setError('');
     setStatusMsg('');
+
+    // IMPORTANT: invoke Notification.requestPermission() synchronously inside the tap gesture
+    // before any await, otherwise mobile Chrome/Safari can silently suppress the permission popup.
+    let perm = Notification.permission;
+    const permPromise = perm === 'default' ? requestPermissionCompatible() : Promise.resolve(perm);
+
+    setBusy(true);
     try {
-      const perm = await Notification.requestPermission();
+      perm = await permPromise;
       setPermission(perm);
+      if (perm === 'denied') {
+        setError('Notifications are blocked. Open your browser site settings (lock icon) or phone Settings → Notifications to allow Smart IAQ.');
+        return false;
+      }
       if (perm !== 'granted') {
-        setError('Notification permission was not granted. Enable notifications in your browser or phone settings.');
+        setError('Notification permission prompt was dismissed. Tap Allow notifications to try again.');
         return false;
       }
 
-      const prefRes = await api.patch('/preferences', { pushAlerts: true });
+      const prefRes = await api.patch('/preferences', { pushAlerts: true }).catch(() => null);
       if (prefRes?.preferences && onPreferencesUpdated) {
         onPreferencesUpdated(prefRes.preferences);
       }
 
+      // Immediately confirm on the device so the user sees the popup working right away
+      showLocalNotification(
+        'Smart IAQ Notifications Enabled',
+        'You will now receive indoor air quality threshold alerts on this device.',
+        { tag: 'smart-iaq-enabled' }
+      ).catch(() => {});
+
       let registeredPush = false;
       if (pushManagerSupported) {
-        const reg = await getReadySWWithTimeout(2500);
+        const reg = await getReadySWWithTimeout(3000);
         if (reg?.pushManager) {
           let sub = await reg.pushManager.getSubscription();
           if (!sub) {
-            const keyRes = await api.get('/push/public-key');
-            if (keyRes?.publicKey) {
+            let publicKey = vapidKeyRef.current;
+            if (!publicKey) {
+              const keyRes = await api.get('/push/public-key').catch(() => null);
+              publicKey = keyRes?.publicKey || null;
+              if (publicKey) vapidKeyRef.current = publicKey;
+            }
+            if (publicKey) {
               sub = await reg.pushManager.subscribe({
                 userVisibleOnly: true,
-                applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey),
+                applicationServerKey: urlBase64ToUint8Array(publicKey),
               });
             }
           }
@@ -259,8 +307,8 @@ export function usePushNotifications({ user, onPreferencesUpdated }) {
       setIsSubscribed(true);
       setStatusMsg(
         registeredPush
-          ? 'Mobile push notifications enabled for this device.'
-          : 'Mobile alert preference enabled. Active alerts will notify you when allowed by this device.'
+          ? 'Mobile push notifications are enabled and active on this device!'
+          : 'Notifications allowed on this device. Active alerts will pop up automatically.'
       );
       return true;
     } catch (err) {
@@ -269,7 +317,7 @@ export function usePushNotifications({ user, onPreferencesUpdated }) {
     } finally {
       setBusy(false);
     }
-  }, [notificationsSupported, pushManagerSupported, onPreferencesUpdated]);
+  }, [isIOS, isStandalone, notificationsSupported, pushManagerSupported, onPreferencesUpdated]);
 
   const disableMobileNotifications = useCallback(async () => {
     setBusy(true);
@@ -367,6 +415,9 @@ export function usePushNotifications({ user, onPreferencesUpdated }) {
   return {
     notificationsSupported,
     pushManagerSupported,
+    isIOS,
+    isStandalone,
+    needsIOSHomeScreenForPush,
     permission,
     isEnabled: Boolean(user?.preferences?.pushAlerts) || isSubscribed,
     isSubscribed,

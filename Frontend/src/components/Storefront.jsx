@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, setAccessToken } from '../lib/api.js';
+import { MobileBottomNav } from './MobileBottomNav.jsx';
 
 const PRODUCT_SLUG = 'smart-iaq-mini';
 const PAIRABLE_MINI_UNITS = [1, 2, 3];
@@ -60,17 +61,25 @@ function AuthForm({ onSignedIn }) {
   const [password, setPassword] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function submit(event) {
     event.preventDefault();
     setBusy(true);
     setError('');
+    setInfo('');
     try {
       const result =
         mode === 'login'
           ? await api.post('/auth/login', { email, password })
           : await api.post('/auth/register', { name, email, password, acceptedTerms });
+      if (result.pendingApproval) {
+        setInfo(result.message || 'Account created! Awaiting administrator approval before sign-in.');
+        setPassword('');
+        setMode('login');
+        return;
+      }
       setAccessToken(result.accessToken);
       onSignedIn(result.user);
     } catch (err) {
@@ -106,6 +115,7 @@ function AuthForm({ onSignedIn }) {
           <span>I agree to the terms and privacy notice.</span>
         </label>
       )}
+      {info && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{info}</p>}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <button disabled={busy} className="w-full rounded-lg bg-emerald-800 px-4 py-3 font-semibold text-white hover:bg-emerald-900 disabled:opacity-60">
         {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
@@ -475,12 +485,49 @@ export function Storefront() {
     window.location.assign('/cart');
   };
 
+  const [storeMoreOpen, setStoreMoreOpen] = useState(false);
+  const navigateToApp = (view) => {
+    window.location.assign(view === 'dashboard' ? '/' : `/?view=${encodeURIComponent(view)}`);
+  };
+
   return (
-    <div className="min-h-screen bg-white text-slate-900">
+    <div className="min-h-screen bg-white text-slate-900 pb-20 lg:pb-0">
       <Header quantity={quantity} user={user} onSignOut={handleSignOut} />
       {error && <div role="alert" className="mx-auto mt-4 max-w-6xl rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>}
       <StorefrontPage page={page} product={product} quantity={quantity} setQuantity={setQuantity} user={user} setUser={setUser} onAdd={onAdd} setError={setError} />
       <Footer />
+      <MobileBottomNav
+        activeTab="shop"
+        onSelectTab={navigateToApp}
+        onOpenMore={() => setStoreMoreOpen(true)}
+      />
+      {storeMoreOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex items-end bg-slate-950/60 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="More navigation"
+        >
+          <div className="w-full rounded-t-2xl border-t border-slate-200 bg-white p-5 space-y-2 shadow-xl">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <span className="text-sm font-semibold text-slate-900">{user ? user.name : 'Menu'}</span>
+              <button type="button" onClick={() => setStoreMoreOpen(false)} aria-label="Close" className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {user?.role === 'admin' && (
+              <>
+                <a href="/?view=admin" className="flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">Admin dashboard</a>
+                <a href="/?view=commerce" className="flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">Store operations</a>
+              </>
+            )}
+            <a href="/orders" className="flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">My orders</a>
+            <a href="/support" className="flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">Customer support</a>
+            <a href="/?view=settings" className="flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">Account & Settings</a>
+            <a href="/?view=help" className="flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">Mobile manual & Feedback</a>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

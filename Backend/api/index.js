@@ -7,7 +7,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import compression from 'compression';
 import { connectDatabase, getDatabaseName, getDbEngine } from '../server/db.js';
-import { ensureProductCatalog, removeDemoData } from '../server/seed.js';
+import { ensureAdminMonitorAndReadings, ensureProductCatalog, removeDemoData } from '../server/seed.js';
 import { ensureAdminAccount } from '../server/admin.js';
 import { createApiRouter } from '../server/routes/api.js';
 import { initVapidKeys } from '../server/push.js';
@@ -100,10 +100,13 @@ let appPromise = null;
 
 async function initApp() {
   await connectDatabase();
-  await removeDemoData();
-  await ensureProductCatalog();
-  await expirePendingOrders();
-  await ensureAdminAccount();
+  await Promise.all([
+    removeDemoData(),
+    ensureProductCatalog(),
+    expirePendingOrders(),
+    ensureAdminAccount(),
+  ]);
+  await ensureAdminMonitorAndReadings();
   initVapidKeys();
   console.log(`Smart IAQ API ready (db: ${getDbEngine()}${getDatabaseName() ? `, database: ${getDatabaseName()}` : ''})`);
   return createApp();

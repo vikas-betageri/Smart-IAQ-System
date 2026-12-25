@@ -27,6 +27,103 @@ export function OfflineIndicator({ isOnline }) {
   );
 }
 
+export function NotificationPermissionPrompt({ pushState, onOpenInstallGuide }) {
+  const [dismissed, setDismissed] = React.useState(() => {
+    try {
+      return localStorage.getItem('smartiaq_notif_prompt_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  if (dismissed || !pushState) return null;
+  if (pushState.permission === 'granted' && pushState.isSubscribed) return null;
+  if (pushState.permission === 'denied') return null;
+  if (!pushState.notificationsSupported && !pushState.needsIOSHomeScreenForPush) return null;
+  if (pushState.isEnabled && pushState.permission === 'granted') return null;
+
+  const dismiss = () => {
+    setDismissed(true);
+    try {
+      localStorage.setItem('smartiaq_notif_prompt_dismissed', '1');
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Enable air quality notifications"
+      className="fixed bottom-20 lg:bottom-6 left-3 right-3 sm:left-auto sm:right-6 sm:w-96 z-40 rounded-2xl border border-emerald-200 dark:border-emerald-900/70 bg-white dark:bg-[#141416] p-4 shadow-2xl shadow-emerald-950/15 space-y-3"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#0F6B52]/10 dark:bg-emerald-500/15 text-[#0F6B52] dark:text-emerald-300 flex items-center justify-center shrink-0">
+            <Bell className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+              Enable mobile air alerts?
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5 leading-relaxed">
+              {pushState.needsIOSHomeScreenForPush
+                ? 'On iPhone/iPad, add Smart IAQ to your Home Screen first to receive live air quality alerts.'
+                : 'Get instant pop-up alerts on your phone when PM2.5, VOC, or CO₂ levels climb.'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label="Dismiss notification prompt"
+          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-[#222226]"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {pushState.error && (
+        <p className="text-xs text-red-600 dark:text-red-400">{pushState.error}</p>
+      )}
+
+      <div className="flex items-center gap-2">
+        {pushState.needsIOSHomeScreenForPush ? (
+          <button
+            type="button"
+            onClick={() => {
+              dismiss();
+              onOpenInstallGuide?.();
+            }}
+            className="flex-1 min-h-[44px] px-4 py-2.5 text-xs font-semibold text-white bg-[#0F6B52] hover:bg-[#0B533F] rounded-xl"
+          >
+            See iPhone install steps
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={pushState.busy}
+            onClick={async () => {
+              const ok = await pushState.enableMobileNotifications();
+              if (ok) dismiss();
+            }}
+            className="flex-1 min-h-[44px] px-4 py-2.5 text-xs font-semibold text-white bg-[#0F6B52] hover:bg-[#0B533F] rounded-xl disabled:opacity-60"
+          >
+            {pushState.busy ? 'Asking permission…' : 'Allow notifications'}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={dismiss}
+          className="min-h-[44px] px-3.5 py-2.5 text-xs font-medium text-slate-600 dark:text-zinc-300 bg-slate-100 dark:bg-[#1E1E22] hover:bg-slate-200 dark:hover:bg-[#27272B] rounded-xl"
+        >
+          Not now
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function MobileInstallGuideModal({ open, onClose, isIOS, canPromptNative, onPromptNative }) {
   const { t } = useI18n();
   if (!open) return null;

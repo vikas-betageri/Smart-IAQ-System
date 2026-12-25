@@ -137,8 +137,8 @@ export function requireAuth(ModelsGetter) {
       }
       const { User } = ModelsGetter();
       const user = await User.findById(payload.sub);
-      if (!user || user.accountStatus === 'deleted') {
-        return res.status(401).json({ error: 'unauthorized', message: 'Account is no longer active.' });
+      if (!user || ['deleted', 'pending_approval', 'rejected'].includes(user.accountStatus)) {
+        return res.status(401).json({ error: 'unauthorized', message: 'Account is not active or awaiting admin approval.' });
       }
       req.user = user;
       next();

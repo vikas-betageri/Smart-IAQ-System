@@ -1,5 +1,20 @@
-import React, { useState } from 'react';
-import { Activity, ChevronDown, ChevronUp, Cpu, HelpCircle, Terminal } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  Bell,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Download,
+  HelpCircle,
+  MessageSquare,
+  Send,
+  Share,
+  Smartphone,
+  Star,
+  Terminal,
+} from 'lucide-react';
 import { api } from '../lib/api.js';
 import { formatFullTimestamp } from '../lib/format.js';
 import { useI18n } from '../lib/i18n.js';
@@ -28,15 +43,50 @@ const FAQ_ITEMS = [
   },
 ];
 
-export function HelpView({ devices, onDataMutated, timezone }) {
+export function HelpView({ devices, onDataMutated, timezone, pwaInstall, pushState }) {
   const { t, language } = useI18n();
   const [openIdx, setOpenIdx] = useState(0);
+  const [manualTab, setManualTab] = useState('android'); // 'android' | 'ios' | 'alerts' | 'monitor'
   const [simDeviceId, setSimDeviceId] = useState(devices[0]?.deviceId || '');
   const [simBusy, setSimBusy] = useState(false);
   const [simResult, setSimResult] = useState(null);
   const [simError, setSimError] = useState('');
   const [logs, setLogs] = useState(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
+
+  // Feedback form state
+  const [rating, setRating] = useState(5);
+  const [category, setCategory] = useState('app');
+  const [fbMessage, setFbMessage] = useState('');
+  const [fbBusy, setFbBusy] = useState(false);
+  const [fbNotice, setFbNotice] = useState('');
+  const [fbError, setFbError] = useState('');
+  const [myFeedback, setMyFeedback] = useState([]);
+
+  useEffect(() => {
+    api.get('/feedback/mine')
+      .then((res) => setMyFeedback(res.feedback || []))
+      .catch(() => {});
+  }, []);
+
+  const submitFeedback = async (e) => {
+    e.preventDefault();
+    setFbBusy(true);
+    setFbNotice('');
+    setFbError('');
+    try {
+      await api.post('/feedback', { rating, category, message: fbMessage });
+      setFbMessage('');
+      setRating(5);
+      setFbNotice('Thank you! Your feedback has been sent to the admin team.');
+      const res = await api.get('/feedback/mine');
+      setMyFeedback(res.feedback || []);
+    } catch (err) {
+      setFbError(err.message || 'Could not submit feedback.');
+    } finally {
+      setFbBusy(false);
+    }
+  };
 
   const activeSimDeviceId = devices.some((d) => d.deviceId === simDeviceId)
     ? simDeviceId
@@ -79,6 +129,244 @@ export function HelpView({ devices, onDataMutated, timezone }) {
         <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-zinc-100">{t('help.title')}</h1>
         <p className="text-sm text-slate-600 dark:text-zinc-400 mt-0.5">{t('help.subtitle')}</p>
       </div>
+
+      {/* MOBILE USER MANUAL */}
+      <section className="bg-white dark:bg-[#121214] border border-emerald-200 dark:border-emerald-900/60 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#0F6B52]/10 dark:bg-emerald-500/15 text-[#0F6B52] dark:text-emerald-300 flex items-center justify-center shrink-0">
+            <BookOpen className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#0F6B52] dark:text-emerald-400">Mobile-first guide</p>
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-zinc-100">User Manual: Install & Monitor on Mobile</h2>
+            <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
+              Step-by-step instructions to install Smart IAQ as a mobile app, allow alert pop-ups, and monitor your air daily.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {[
+            ['android', 'Android Install'],
+            ['ios', 'iPhone / iPad'],
+            ['alerts', 'Notifications'],
+            ['monitor', 'Monitoring'],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setManualTab(key)}
+              className={`shrink-0 min-h-[40px] px-3.5 rounded-full text-xs font-semibold border transition-colors ${
+                manualTab === key
+                  ? 'bg-[#0F6B52] text-white border-[#0F6B52]'
+                  : 'bg-slate-50 dark:bg-[#18181B] text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-[#2C2C31]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {manualTab === 'android' && (
+          <div className="space-y-3 text-sm text-slate-700 dark:text-zinc-300">
+            <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-zinc-100">
+              <Smartphone className="w-4 h-4 text-[#0F6B52] dark:text-emerald-400" />
+              <span>Installing on Android (Google Chrome)</span>
+            </div>
+            <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm leading-relaxed">
+              <li>Open <strong>https://smart-iaq-system-b.vercel.app</strong> in <strong>Google Chrome</strong>.</li>
+              <li>Tap the <strong>Install Smart IAQ</strong> button below (or tap the <strong>⋮ three-dot menu</strong> in the top-right corner of Chrome).</li>
+              <li>Select <strong>Add to Home screen</strong> or <strong>Install app</strong> and confirm.</li>
+              <li>Launch <strong>Smart IAQ</strong> from your home screen icon for full-screen mobile access.</li>
+              <li>Sign in — if you just registered, wait for administrator approval before logging in.</li>
+            </ol>
+            {pwaInstall && !pwaInstall.isInstalled && (
+              <button
+                type="button"
+                onClick={pwaInstall.promptInstall}
+                className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#0F6B52] hover:bg-[#0B533F] text-white text-xs font-semibold"
+              >
+                <Download className="w-4 h-4" /> Install app now
+              </button>
+            )}
+          </div>
+        )}
+
+        {manualTab === 'ios' && (
+          <div className="space-y-3 text-sm text-slate-700 dark:text-zinc-300">
+            <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-zinc-100">
+              <Share className="w-4 h-4 text-[#0F6B52] dark:text-emerald-400" />
+              <span>Installing on iPhone / iPad (Safari)</span>
+            </div>
+            <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm leading-relaxed">
+              <li>Open <strong>https://smart-iaq-system-b.vercel.app</strong> in <strong>Safari</strong> (iOS requires Safari to install web apps).</li>
+              <li>Tap the <strong>Share</strong> button (square with upward arrow) at the bottom of Safari.</li>
+              <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+              <li>Tap <strong>Add</strong> in the top-right corner.</li>
+              <li><strong>Important for alerts:</strong> Always open Smart IAQ from the new Home Screen icon (not inside Safari) to enable push notifications on iOS 16.4+.</li>
+            </ol>
+          </div>
+        )}
+
+        {manualTab === 'alerts' && (
+          <div className="space-y-3 text-sm text-slate-700 dark:text-zinc-300">
+            <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-zinc-100">
+              <Bell className="w-4 h-4 text-[#0F6B52] dark:text-emerald-400" />
+              <span>Enabling Mobile Notification Pop-ups</span>
+            </div>
+            <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm leading-relaxed">
+              <li>Tap <strong>Allow notifications</strong> below. Your phone browser will display the system permission pop-up.</li>
+              <li>Tap <strong>Allow</strong>. A confirmation notification will appear right away.</li>
+              <li>If you accidentally tapped Block: open phone <strong>Settings → Apps / Safari / Chrome → Notifications</strong> (or tap the lock icon next to the URL) and change Notifications to <strong>Allow</strong>.</li>
+              <li>Use <strong>Send test alert</strong> anytime to confirm pop-ups appear on your phone lock screen.</li>
+            </ol>
+            {pushState && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={pushState.busy}
+                  onClick={pushState.enableMobileNotifications}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#0F6B52] hover:bg-[#0B533F] text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  <Bell className="w-4 h-4" />
+                  {pushState.permission === 'granted' ? 'Re-sync notifications' : 'Allow notifications'}
+                </button>
+                {pushState.permission === 'granted' && (
+                  <button
+                    type="button"
+                    disabled={pushState.busy}
+                    onClick={pushState.sendTestNotification}
+                    className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl border border-emerald-300 dark:border-emerald-800 text-[#0F6B52] dark:text-emerald-300 text-xs font-semibold"
+                  >
+                    <Send className="w-4 h-4" /> Send test alert
+                  </button>
+                )}
+              </div>
+            )}
+            {pushState?.error && <p className="text-xs text-red-600 dark:text-red-400">{pushState.error}</p>}
+            {pushState?.statusMsg && !pushState?.error && <p className="text-xs text-[#0F6B52] dark:text-emerald-300">{pushState.statusMsg}</p>}
+          </div>
+        )}
+
+        {manualTab === 'monitor' && (
+          <div className="space-y-3 text-xs sm:text-sm text-slate-700 dark:text-zinc-300 leading-relaxed">
+            <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-zinc-100">
+              <Activity className="w-4 h-4 text-[#0F6B52] dark:text-emerald-400" />
+              <span>Daily Mobile Monitoring Workflow</span>
+            </div>
+            <ul className="list-disc pl-5 space-y-2">
+              <li><strong>Bottom Navigation Bar:</strong> Switch instantly between <strong>Home</strong> (live air status), <strong>Devices</strong> (pair & configure thresholds), <strong>History</strong> (24h / 7d / 30d charts), <strong>Alerts</strong> (active warnings), <strong>Shop</strong> (order monitors — the bottom bar stays visible!), and <strong>More</strong> (Settings, Manual, Feedback).</li>
+              <li><strong>PM2.5 (µg/m³):</strong> Fine dust & smoke. Normal ≤ 15, Elevated 16–35, High &gt; 35.</li>
+              <li><strong>VOC Index:</strong> Chemical vapors & odors. Normal ≤ 150, Elevated 151–250, High &gt; 250.</li>
+              <li><strong>CO₂ (ppm):</strong> Ventilation check. Normal ≤ 1000, Elevated 1001–1500, High &gt; 1500. Open a window when CO₂ stays elevated.</li>
+              <li><strong>Offline?</strong> Check monitor power/Wi-Fi. Old readings are hidden if offline &gt; 15 minutes so you never mistake stale data for live air.</li>
+            </ul>
+          </div>
+        )}
+      </section>
+
+      {/* USER FEEDBACK FORM */}
+      <section className="bg-white dark:bg-[#121214] border border-slate-200 dark:border-[#242428] rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
+            <MessageSquare className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-zinc-100">Send Feedback</h2>
+            <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
+              Share your experience or suggest improvements — the admin team reviews every submission.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={submitFeedback} className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <span className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5">Your rating</span>
+              <div className="flex items-center gap-1" role="radiogroup" aria-label="Rating">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setRating(n)}
+                    aria-label={`${n} star${n === 1 ? '' : 's'}`}
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-[#1E1E22]"
+                  >
+                    <Star className={`w-6 h-6 ${n <= rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300 dark:text-zinc-600'}`} />
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+              Category
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="mt-1.5 block min-h-[44px] rounded-xl border border-slate-300 dark:border-[#3B3B40] bg-white dark:bg-[#141416] px-3 text-sm text-slate-900 dark:text-zinc-100"
+              >
+                <option value="app">Mobile App</option>
+                <option value="monitor">Air Monitor</option>
+                <option value="alerts">Notifications / Alerts</option>
+                <option value="general">General</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400">
+            Message
+            <textarea
+              required
+              minLength="5"
+              maxLength="2000"
+              rows="3"
+              value={fbMessage}
+              onChange={(e) => setFbMessage(e.target.value)}
+              placeholder="Tell us what works well or what we can improve…"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 dark:border-[#3B3B40] bg-transparent px-3.5 py-2.5 text-sm text-slate-900 dark:text-zinc-100"
+            />
+          </label>
+
+          {fbError && <ErrorBanner message={fbError} />}
+          {fbNotice && (
+            <div role="status" className="rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-900/70 px-4 py-3 text-xs font-medium text-emerald-900 dark:text-emerald-200">
+              {fbNotice}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="submit"
+              disabled={fbBusy}
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-[#0F6B52] hover:bg-[#0B533F] text-white text-sm font-semibold disabled:opacity-60"
+            >
+              <Send className="w-4 h-4" />
+              <span>{fbBusy ? 'Sending…' : 'Submit feedback'}</span>
+            </button>
+            <a href="/support" className="text-xs font-semibold text-[#0F6B52] dark:text-emerald-400 hover:underline">
+              Need order or technical support? Contact Support →
+            </a>
+          </div>
+        </form>
+
+        {myFeedback.length > 0 && (
+          <div className="pt-4 border-t border-slate-100 dark:border-[#222226] space-y-2.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Your recent feedback</h3>
+            {myFeedback.slice(0, 5).map((item) => (
+              <div key={item._id} className="rounded-xl bg-slate-50 dark:bg-[#18181B] border border-slate-200 dark:border-[#27272B] p-3 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800 dark:text-zinc-200">★ {item.rating}/5 · {item.category}</span>
+                  <span className="uppercase text-[10px] font-semibold text-slate-500">{item.status}</span>
+                </div>
+                <p className="text-slate-600 dark:text-zinc-300">{item.message}</p>
+                {item.adminNote && (
+                  <p className="text-[#0F6B52] dark:text-emerald-300 pt-1"><strong>Admin note:</strong> {item.adminNote}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       <div className="bg-white dark:bg-[#121214] border border-slate-200 dark:border-[#242428] rounded-xl divide-y divide-slate-200 dark:divide-[#222226]">
         {FAQ_ITEMS.map((item, idx) => {

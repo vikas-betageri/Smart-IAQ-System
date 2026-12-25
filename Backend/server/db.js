@@ -31,7 +31,7 @@ const userSchema = new mongoose.Schema(
     passwordHash: { type: String, required: true },
     role: { type: String, enum: ['customer', 'admin'], default: 'customer', index: true },
     emailVerified: { type: Boolean, default: false },
-    accountStatus: { type: String, enum: ['active', 'pending_verification', 'deleted'], default: 'active' },
+    accountStatus: { type: String, enum: ['active', 'pending_verification', 'pending_approval', 'rejected', 'deleted'], default: 'active' },
     preferences: {
       inAppAlerts: { type: Boolean, default: true },
       emailAlerts: { type: Boolean, default: false },
@@ -206,6 +206,18 @@ const supportTicketSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+const feedbackSchema = new mongoose.Schema(
+  {
+    userId: { type: String, required: true, index: true },
+    rating: { type: Number, min: 1, max: 5, default: 5 },
+    category: { type: String, enum: ['general', 'app', 'monitor', 'alerts', 'other'], default: 'general' },
+    message: { type: String, required: true },
+    status: { type: String, enum: ['new', 'reviewed'], default: 'new', index: true },
+    adminNote: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
+
 const MongoModels = {
   User: mongoose.models.User || mongoose.model('User', userSchema),
   Device: mongoose.models.Device || mongoose.model('Device', deviceSchema),
@@ -218,6 +230,7 @@ const MongoModels = {
   Product: mongoose.models.Product || mongoose.model('Product', productSchema),
   Order: mongoose.models.Order || mongoose.model('Order', orderSchema),
   SupportTicket: mongoose.models.SupportTicket || mongoose.model('SupportTicket', supportTicketSchema),
+  Feedback: mongoose.models.Feedback || mongoose.model('Feedback', feedbackSchema),
 };
 
 // --- Local Persistent MongoDB-Compatible Fallback Store (used only when MONGODB_URI is not running in sandbox) ---
@@ -236,6 +249,7 @@ const localStore = {
   products: [],
   orders: [],
   supporttickets: [],
+  feedbacks: [],
 };
 
 let saveTimer = null;
@@ -458,6 +472,7 @@ const LocalModels = {
   Product: createLocalCollection('products', [['slug']]),
   Order: createLocalCollection('orders', [['orderNumber']]),
   SupportTicket: createLocalCollection('supporttickets'),
+  Feedback: createLocalCollection('feedbacks'),
 };
 
 export async function connectDatabase() {

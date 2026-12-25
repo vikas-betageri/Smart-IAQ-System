@@ -108,7 +108,15 @@ export function AuthViews({ onAuthSuccess }) {
         onAuthSuccess(res.accessToken, res.user);
       } else if (mode === 'register') {
         const res = await api.post('/auth/register', { name, email, password, acceptedTerms });
-        onAuthSuccess(res.accessToken, res.user);
+        if (res.pendingApproval) {
+          setInfoMessage(
+            res.message || 'Account created! Your account is awaiting administrator approval before you can sign in.'
+          );
+          setPassword('');
+          setMode('login');
+        } else {
+          onAuthSuccess(res.accessToken, res.user);
+        }
       } else if (mode === 'forgot') {
         const res = await api.post('/auth/forgot-password', { email });
         setInfoMessage(res.message);

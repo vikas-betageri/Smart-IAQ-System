@@ -37,6 +37,7 @@ function sanitizeUser(user) {
     name: user.name,
     email: user.email,
     role: user.role || 'customer',
+    accountStatus: user.accountStatus || 'active',
     emailVerified: Boolean(user.emailVerified),
     preferences: {
       inAppAlerts: user.preferences?.inAppAlerts !== false,
@@ -165,41 +166,99 @@ export function createApiRouter() {
 
   router.get('/admin/overview', authMiddleware, requireAdmin, async (req, res) => {
     try {
-      const { User, Device, Reading, Alert, Order, SupportTicket } = getModels();
+      const { User, Device, Reading, Alert, Order, SupportTicket, Feedback } = getModels();
       const customerQuery = { accountStatus: { $ne: 'deleted' }, role: { $ne: 'admin' } };
       const [
         customers,
+        pendingUsers,
         devices,
         pairedDevices,
         readings,
         activeAlerts,
         recentCustomers,
+        pendingCustomers,
         recentReadings,
         orders,
         openTickets,
+        feedbackCount,
+        newFeedback,
+        recentFeedback,
+        recentTickets,
       ] = await Promise.all([
         User.countDocuments(customerQuery),
+        User.countDocuments({ accountStatus: 'pending_approval' }),
         Device.countDocuments(),
         Device.countDocuments({ pairingStatus: 'paired' }),
         Reading.countDocuments(),
         Alert.countDocuments({ state: { $in: ['active', 'acknowledged'] } }),
         User.find(customerQuery).sort({ createdAt: -1 }).limit(8).lean(),
-        Reading.find({}).sort({ timestamp: -1 }).limit(8).lean(),
+        User.find({ accountStatus: 'pending_approval' }).sort({ createdAt: -1 }).limit(20).lean(),
+        Reading.find({}).sort({ timestamp: -1 }).limit(10).lean(),
         Order.countDocuments(),
         SupportTicket.countDocuments({ status: 'open' }),
+        Feedback.countDocuments(),
+        Feedback.countDocuments({ status: 'new' }),
+        Feedback.find({}).sort({ createdAt: -1 }).limit(6).lean(),
+        SupportTicket.find({}).sort({ createdAt: -1 }).limit(6).lean(),
       ]);
 
       const readingDeviceIds = [...new Set(recentReadings.map((reading) => reading.deviceId))];
-      const readingDevices = await Device.find({ deviceId: { $in: readingDeviceIds } }).lean();
+      const refUserIds = [
+        ...new Set([
+          ...recentFeedback.map((f) => f.userId),
+          ...recentTickets.map((t) => t.userId),
+        ]),
+      ];
+      const [readingDevices, refUsers] = await Promise.all([
+        readingDeviceIds.length ? Device.find({ deviceId: { $in: readingDeviceIds } }).lean() : Promise.resolve([]),
+        refUserIds.length ? User.find({ _id: { $in: refUserIds } }).lean() : Promise.resolve([]),
+      ]);
       const deviceNames = Object.fromEntries(readingDevices.map((device) => [device.deviceId, device.friendlyName]));
+      const userMap = Object.fromEntries(refUsers.map((u) => [String(u._id), { name: u.name, email: u.email }]));
 
       res.json({
-        stats: { customers, devices, pairedDevices, readings, activeAlerts, orders, openTickets },
+        stats: {
+          customers,
+          pendingUsers,
+          devices,
+          pairedDevices,
+          readings,
+          activeAlerts,
+          orders,
+          openTickets,
+          feedbackCount,
+          newFeedback,
+        },
+        pendingCustomers: pendingCustomers.map((user) => ({
+          id: String(user._id),
+          name: user.name,
+          email: user.email,
+          accountStatus: user.accountStatus || 'pending_approval',
+          createdAt: user.createdAt,
+        })),
         recentCustomers: recentCustomers.map((user) => ({
           id: String(user._id),
           name: user.name,
           email: user.email,
+          role: user.role || 'customer',
+          accountStatus: user.accountStatus || 'active',
           createdAt: user.createdAt,
+        })),
+        recentFeedback: recentFeedback.map((item) => ({
+          id: String(item._id),
+          rating: item.rating,
+          category: item.category,
+          message: item.message,
+          status: item.status,
+          createdAt: item.createdAt,
+          customer: userMap[item.userId] || null,
+        })),
+        recentTickets: recentTickets.map((ticket) => ({
+          id: String(ticket._id),
+          subject: ticket.subject,
+          status: ticket.status,
+          createdAt: ticket.createdAt,
+          customer: userMap[ticket.userId] || null,
         })),
         recentReadings: recentReadings.map((reading) => ({
           deviceId: reading.deviceId,
@@ -255,8 +314,8 @@ export function createApiRouter() {
         email: normalizedEmail,
         passwordHash,
         role: 'customer',
-        emailVerified: true, // Email verification provider not wired in local sandbox
-        accountStatus: 'active',
+        emailVerified: true,
+        accountStatus: 'pending_approval',
         preferences: {
           inAppAlerts: true,
           emailAlerts: false,
@@ -269,15 +328,15 @@ export function createApiRouter() {
 
       await OperationalLog.create({
         category: 'auth',
-        outcome: 'register_success',
-        message: 'New customer account registered.',
+        outcome: 'register_pending_approval',
+        message: 'New customer registered and awaits admin approval.',
       });
 
-      const accessToken = signAccessToken(user);
-      const refreshToken = signRefreshToken(user);
-      setRefreshCookie(res, refreshToken);
-
-      res.status(201).json({ accessToken, user: sanitizeUser(user) });
+      res.status(202).json({
+        pendingApproval: true,
+        message: 'Account created! Your account is awaiting administrator approval before you can sign in.',
+        user: sanitizeUser(user),
+      });
     } catch (err) {
       console.error('Register error:', err);
       res.status(500).json({ error: 'server_error', message: 'Unable to create account right now.' });
@@ -296,8 +355,8 @@ export function createApiRouter() {
       const user = await User.findOne({ email: normalizedEmail }).lean();
 
       // Always verify against a constant-time hash even if user missing (prevents timing/enumeration, AT-02)
-      const valid = user && user.accountStatus !== 'deleted' && (await verifyPassword(password, user.passwordHash));
-      if (!valid) {
+      const passwordOk = user && user.accountStatus !== 'deleted' && (await verifyPassword(password, user.passwordHash));
+      if (!passwordOk) {
         await OperationalLog.create({
           category: 'auth',
           outcome: 'login_failed',
@@ -306,6 +365,19 @@ export function createApiRouter() {
         return res.status(401).json({
           error: 'invalid_credentials',
           message: 'Incorrect email or password.',
+        });
+      }
+
+      if (user.accountStatus === 'pending_approval') {
+        return res.status(403).json({
+          error: 'pending_approval',
+          message: 'Your account is pending administrator approval. Please try signing in after approval.',
+        });
+      }
+      if (user.accountStatus === 'rejected') {
+        return res.status(403).json({
+          error: 'account_rejected',
+          message: 'Your registration request was not approved by the administrator.',
         });
       }
 
@@ -342,9 +414,9 @@ export function createApiRouter() {
       }
       const { User } = getModels();
       const user = await User.findById(payload.sub);
-      if (!user || user.accountStatus === 'deleted') {
+      if (!user || ['deleted', 'pending_approval', 'rejected'].includes(user.accountStatus)) {
         clearRefreshCookie(res);
-        return res.status(401).json({ error: 'invalid_session', message: 'Account is no longer active.' });
+        return res.status(401).json({ error: 'invalid_session', message: 'Account is not active or awaiting approval.' });
       }
 
       const accessToken = signAccessToken(user);
@@ -1860,6 +1932,310 @@ export function createApiRouter() {
     }
   });
 
+  // --- User Feedback ---
+  router.post('/feedback', authMiddleware, async (req, res) => {
+    try {
+      const { rating, category, message } = req.body || {};
+      const cleanRating = Number(rating ?? 5);
+      const allowedCategories = ['general', 'app', 'monitor', 'alerts', 'other'];
+      const cleanCategory = allowedCategories.includes(category) ? category : 'general';
+      const cleanMessage = typeof message === 'string' ? message.trim() : '';
+
+      if (!Number.isInteger(cleanRating) || cleanRating < 1 || cleanRating > 5) {
+        return res.status(400).json({ error: 'validation_error', message: 'Rating must be between 1 and 5.' });
+      }
+      if (cleanMessage.length < 5 || cleanMessage.length > 2000) {
+        return res.status(400).json({ error: 'validation_error', message: 'Feedback message must be 5–2000 characters.' });
+      }
+
+      const { Feedback, OperationalLog } = getModels();
+      const feedback = await Feedback.create({
+        userId: String(req.user._id),
+        rating: cleanRating,
+        category: cleanCategory,
+        message: cleanMessage,
+        status: 'new',
+        adminNote: '',
+      });
+      await OperationalLog.create({
+        category: 'feedback',
+        outcome: 'submitted',
+        message: `User submitted ${cleanCategory} feedback (${cleanRating}/5).`,
+      });
+      res.status(201).json({ feedback });
+    } catch (err) {
+      console.error('Create feedback error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not submit feedback.' });
+    }
+  });
+
+  router.get('/feedback/mine', authMiddleware, async (req, res) => {
+    try {
+      const { Feedback } = getModels();
+      const items = await Feedback.find({ userId: String(req.user._id) }).sort({ createdAt: -1 }).limit(30).lean();
+      res.json({ feedback: items });
+    } catch (err) {
+      console.error('List own feedback error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not load your feedback.' });
+    }
+  });
+
+  // --- Admin: Users CRUD & Approvals ---
+  router.get('/admin/users', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const { User, Device } = getModels();
+      const [users, devices] = await Promise.all([
+        User.find({ accountStatus: { $ne: 'deleted' } }).sort({ createdAt: -1 }).limit(500).lean(),
+        Device.find({}).lean(),
+      ]);
+      const counts = {};
+      for (const dev of devices) {
+        if (dev.ownerUserId) {
+          counts[dev.ownerUserId] = (counts[dev.ownerUserId] || 0) + 1;
+        }
+      }
+      res.json({
+        users: users.map((u) => ({
+          ...sanitizeUser(u),
+          deviceCount: counts[String(u._id)] || 0,
+        })),
+      });
+    } catch (err) {
+      console.error('Admin list users error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not load users.' });
+    }
+  });
+
+  router.post('/admin/users', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const { name, email, password, role, accountStatus } = req.body || {};
+      if (!isPlainString(name) || name.trim().length < 2) {
+        return res.status(400).json({ error: 'validation_error', message: 'Name must be at least 2 characters.' });
+      }
+      if (!isPlainString(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+        return res.status(400).json({ error: 'validation_error', message: 'Enter a valid email address.' });
+      }
+      const pwErr = validatePasswordStrength(password);
+      if (pwErr) {
+        return res.status(400).json({ error: 'validation_error', message: pwErr });
+      }
+      const cleanRole = role === 'admin' ? 'admin' : 'customer';
+      const cleanStatus = ['active', 'pending_approval', 'rejected'].includes(accountStatus) ? accountStatus : 'active';
+      const normalizedEmail = email.trim().toLowerCase();
+
+      const { User, OperationalLog } = getModels();
+      const existing = await User.findOne({ email: normalizedEmail }).lean();
+      if (existing && existing.accountStatus !== 'deleted') {
+        return res.status(409).json({ error: 'email_exists', message: 'An account with this email already exists.' });
+      }
+
+      const passwordHash = await hashPassword(password);
+      const user = await User.create({
+        name: name.trim(),
+        email: normalizedEmail,
+        passwordHash,
+        role: cleanRole,
+        emailVerified: true,
+        accountStatus: cleanStatus,
+        preferences: {
+          inAppAlerts: true,
+          emailAlerts: false,
+          pushAlerts: false,
+          smsAlerts: false,
+          phoneNumber: '',
+          timezone: 'UTC',
+          language: 'en',
+          theme: 'light',
+        },
+      });
+
+      await OperationalLog.create({
+        category: 'admin',
+        outcome: 'user_created',
+        message: `Admin created ${cleanRole} account (${cleanStatus}).`,
+      });
+      res.status(201).json({ user: sanitizeUser(user) });
+    } catch (err) {
+      console.error('Admin create user error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not create user.' });
+    }
+  });
+
+  router.patch('/admin/users/:userId', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const targetId = String(req.params.userId);
+      const isSelf = targetId === String(req.user._id);
+      const { name, email, role, accountStatus, password } = req.body || {};
+
+      const { User, OperationalLog } = getModels();
+      const existing = await User.findById(targetId);
+      if (!existing || existing.accountStatus === 'deleted') {
+        return res.status(404).json({ error: 'not_found', message: 'User not found.' });
+      }
+
+      const updates = {};
+      if (name !== undefined) {
+        if (!isPlainString(name) || name.trim().length < 2) {
+          return res.status(400).json({ error: 'validation_error', message: 'Name must be at least 2 characters.' });
+        }
+        updates.name = name.trim();
+      }
+      if (email !== undefined) {
+        if (!isPlainString(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+          return res.status(400).json({ error: 'validation_error', message: 'Enter a valid email address.' });
+        }
+        const normalizedEmail = email.trim().toLowerCase();
+        if (normalizedEmail !== existing.email) {
+          const conflict = await User.findOne({ email: normalizedEmail }).lean();
+          if (conflict && String(conflict._id) !== targetId) {
+            return res.status(409).json({ error: 'email_exists', message: 'Another account already uses this email.' });
+          }
+          updates.email = normalizedEmail;
+        }
+      }
+      if (role !== undefined) {
+        if (!['customer', 'admin'].includes(role)) {
+          return res.status(400).json({ error: 'validation_error', message: 'Role must be customer or admin.' });
+        }
+        if (isSelf && role !== 'admin') {
+          return res.status(400).json({ error: 'validation_error', message: 'You cannot remove your own admin role.' });
+        }
+        updates.role = role;
+      }
+      if (accountStatus !== undefined) {
+        if (!['active', 'pending_approval', 'rejected'].includes(accountStatus)) {
+          return res.status(400).json({ error: 'validation_error', message: 'Invalid account status.' });
+        }
+        if (isSelf && accountStatus !== 'active') {
+          return res.status(400).json({ error: 'validation_error', message: 'You cannot deactivate your own admin account.' });
+        }
+        updates.accountStatus = accountStatus;
+      }
+      if (password !== undefined && password !== '') {
+        const pwErr = validatePasswordStrength(password);
+        if (pwErr) {
+          return res.status(400).json({ error: 'validation_error', message: pwErr });
+        }
+        updates.passwordHash = await hashPassword(password);
+      }
+
+      const updated = await User.findOneAndUpdate({ _id: existing._id }, { $set: updates }, { new: true });
+      await OperationalLog.create({
+        category: 'admin',
+        outcome: accountStatus === 'active' && existing.accountStatus === 'pending_approval' ? 'user_approved' : 'user_updated',
+        message: `Admin updated account status/details for user.`,
+      });
+      res.json({ user: sanitizeUser(updated) });
+    } catch (err) {
+      console.error('Admin update user error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not update user.' });
+    }
+  });
+
+  router.delete('/admin/users/:userId', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const targetId = String(req.params.userId);
+      if (targetId === String(req.user._id)) {
+        return res.status(400).json({ error: 'validation_error', message: 'You cannot delete your own admin account.' });
+      }
+      const { User, Device, Alert, PushSubscription, SupportTicket, Feedback, PasswordResetToken, OperationalLog } = getModels();
+      const target = await User.findById(targetId);
+      if (!target) {
+        return res.status(404).json({ error: 'not_found', message: 'User not found.' });
+      }
+
+      const ownedDevices = await Device.find({ ownerUserId: targetId }).lean();
+      for (const dev of ownedDevices) {
+        await Device.updateOne(
+          { deviceId: dev.deviceId },
+          { $set: { ownerUserId: null, pairingStatus: 'unpaired' } }
+        );
+      }
+
+      await Promise.all([
+        Alert.deleteMany({ ownerUserId: targetId }),
+        PushSubscription.deleteMany({ userId: targetId }),
+        SupportTicket.deleteMany({ userId: targetId }),
+        Feedback.deleteMany({ userId: targetId }),
+        PasswordResetToken.deleteMany({ userId: targetId }),
+        User.deleteOne({ _id: target._id }),
+      ]);
+
+      await OperationalLog.create({
+        category: 'admin',
+        outcome: 'user_deleted',
+        message: 'Admin deleted user account and unpaired monitors.',
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Admin delete user error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not delete user.' });
+    }
+  });
+
+  // --- Admin: Feedback CRUD ---
+  router.get('/admin/feedback', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const { Feedback, User } = getModels();
+      const items = await Feedback.find({}).sort({ createdAt: -1 }).limit(200).lean();
+      const userIds = [...new Set(items.map((item) => item.userId))];
+      const users = userIds.length ? await User.find({ _id: { $in: userIds } }).lean() : [];
+      const userMap = Object.fromEntries(users.map((u) => [String(u._id), { name: u.name, email: u.email }]));
+      res.json({
+        feedback: items.map((item) => ({
+          ...item,
+          id: String(item._id),
+          customer: userMap[item.userId] || null,
+        })),
+      });
+    } catch (err) {
+      console.error('Admin feedback list error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not load feedback.' });
+    }
+  });
+
+  router.patch('/admin/feedback/:feedbackId', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const { status, adminNote } = req.body || {};
+      const updates = {};
+      if (status !== undefined) {
+        if (!['new', 'reviewed'].includes(status)) {
+          return res.status(400).json({ error: 'validation_error', message: 'Status must be new or reviewed.' });
+        }
+        updates.status = status;
+      }
+      if (adminNote !== undefined) {
+        if (typeof adminNote !== 'string' || adminNote.trim().length > 1000) {
+          return res.status(400).json({ error: 'validation_error', message: 'Note must be 1000 characters or fewer.' });
+        }
+        updates.adminNote = adminNote.trim();
+      }
+      const { Feedback } = getModels();
+      const updated = await Feedback.findOneAndUpdate(
+        { _id: req.params.feedbackId },
+        { $set: updates },
+        { new: true }
+      );
+      if (!updated) return res.status(404).json({ error: 'not_found', message: 'Feedback item not found.' });
+      res.json({ feedback: updated });
+    } catch (err) {
+      console.error('Admin update feedback error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not update feedback.' });
+    }
+  });
+
+  router.delete('/admin/feedback/:feedbackId', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const { Feedback } = getModels();
+      const deleted = await Feedback.deleteOne({ _id: req.params.feedbackId });
+      if (!deleted.deletedCount) return res.status(404).json({ error: 'not_found', message: 'Feedback item not found.' });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Admin delete feedback error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not delete feedback.' });
+    }
+  });
+
   // --- Commerce administration ---
   router.get('/admin/products', authMiddleware, requireAdmin, async (req, res) => {
     try {
@@ -1873,14 +2249,25 @@ export function createApiRouter() {
 
   router.get('/admin/devices', authMiddleware, requireAdmin, async (req, res) => {
     try {
-      const { Device } = getModels();
-      const devices = await Device.find({}).sort({ createdAt: -1 }).limit(500).lean();
+      const { Device, User, Reading } = getModels();
+      const [devices, users] = await Promise.all([
+        Device.find({}).sort({ createdAt: -1 }).limit(500).lean(),
+        User.find({ accountStatus: { $ne: 'deleted' } }).lean(),
+      ]);
+      const userMap = Object.fromEntries(users.map((u) => [String(u._id), { id: String(u._id), name: u.name, email: u.email }]));
+      const readingCounts = Object.fromEntries(
+        await Promise.all(
+          devices.map(async (d) => [d.deviceId, await Reading.countDocuments({ deviceId: d.deviceId })])
+        )
+      );
       res.json({
         devices: devices.map((device) => ({
           ...formatDevice(device),
           serialNumber: device.deviceId,
           ownerUserId: device.ownerUserId,
+          owner: device.ownerUserId ? userMap[device.ownerUserId] || null : null,
           pairingStatus: device.pairingStatus,
+          readingCount: readingCounts[device.deviceId] || 0,
         })),
       });
     } catch (err) {
@@ -1889,9 +2276,96 @@ export function createApiRouter() {
     }
   });
 
+  router.post('/admin/devices', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const { deviceId: customId, friendlyName, model: rawModel, ownerUserId, status: rawStatus } = req.body || {};
+      const model = rawModel === 'IAQ-Pro-v1' ? 'IAQ-Pro-v1' : 'IAQ-Mini-v1';
+      const modelInfo = HARDWARE_MODELS[model];
+      const status = rawStatus === 'disabled' ? 'disabled' : 'active';
+      const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+      const deviceId = isPlainString(customId)
+        ? customId.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '')
+        : `${model === 'IAQ-Pro-v1' ? 'IAQ-P1' : 'IAQ-M1'}-${suffix}`;
+
+      if (deviceId.length < 4 || deviceId.length > 32) {
+        return res.status(400).json({ error: 'validation_error', message: 'Serial / Device ID must be 4–32 characters (letters, numbers, hyphens).' });
+      }
+
+      const { Device, PairingToken, User, OperationalLog } = getModels();
+      const existing = await Device.findOne({ deviceId }).lean();
+      if (existing) {
+        return res.status(409).json({ error: 'device_exists', message: `Monitor ${deviceId} already exists.` });
+      }
+
+      let resolvedOwnerId = null;
+      if (isPlainString(ownerUserId)) {
+        const owner = await User.findById(ownerUserId.trim());
+        if (!owner || owner.accountStatus === 'deleted') {
+          return res.status(400).json({ error: 'invalid_owner', message: 'Selected owner user does not exist.' });
+        }
+        resolvedOwnerId = String(owner._id);
+      }
+
+      const rawDeviceKey = `devkey_${crypto.randomBytes(16).toString('hex')}`;
+      const device = await Device.create({
+        deviceId,
+        serialMasked: maskDeviceId(deviceId),
+        deviceSecretHash: hashToken(rawDeviceKey),
+        ownerUserId: resolvedOwnerId,
+        pairingStatus: resolvedOwnerId ? 'paired' : 'unpaired',
+        friendlyName: isPlainString(friendlyName) ? friendlyName.trim().slice(0, 40) : modelInfo.label,
+        model,
+        capabilities: modelInfo.supportedMetrics,
+        vocMode: modelInfo.vocField,
+        status,
+        firmware: model === 'IAQ-Pro-v1' ? '2.1.0' : '1.4.2',
+        lastSeenAt: null,
+        lastReadingSummary: null,
+        alertRules: {
+          pm25: DEFAULT_ALERT_RULES.pm25,
+          [modelInfo.vocField]: DEFAULT_ALERT_RULES[modelInfo.vocField],
+          co2: DEFAULT_ALERT_RULES.co2,
+        },
+      });
+
+      let pairingCode = null;
+      if (!resolvedOwnerId) {
+        pairingCode = `PAIR-${crypto.randomInt(1000, 9999)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        await PairingToken.create({
+          codeHash: hashToken(pairingCode),
+          displayCodeMasked: `PAIR-••••-${pairingCode.slice(-4)}`,
+          deviceId,
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          usedAt: null,
+          usedByUserId: null,
+        });
+      }
+
+      await OperationalLog.create({
+        category: 'admin',
+        outcome: 'device_created',
+        deviceIdMasked: maskDeviceId(deviceId),
+        message: `Admin registered monitor (${model}).`,
+      });
+
+      res.status(201).json({
+        device: {
+          ...formatDevice(device),
+          serialNumber: device.deviceId,
+          ownerUserId: device.ownerUserId,
+          pairingStatus: device.pairingStatus,
+        },
+        pairingCode,
+      });
+    } catch (err) {
+      console.error('Admin create device error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not add monitor.' });
+    }
+  });
+
   router.patch('/admin/devices/:deviceId', authMiddleware, requireAdmin, async (req, res) => {
     try {
-      const { status, friendlyName } = req.body || {};
+      const { status, friendlyName, model, ownerUserId } = req.body || {};
       if (status !== undefined && !['active', 'disabled'].includes(status)) {
         return res.status(400).json({ error: 'validation_error', message: 'Device status must be active or disabled.' });
       }
@@ -1902,17 +2376,65 @@ export function createApiRouter() {
         ...(status !== undefined ? { status } : {}),
         ...(friendlyName !== undefined ? { friendlyName: friendlyName.trim() } : {}),
       };
-      const { Device } = getModels();
+      if (model !== undefined) {
+        if (!HARDWARE_MODELS[model]) {
+          return res.status(400).json({ error: 'validation_error', message: 'Unsupported hardware model.' });
+        }
+        const info = HARDWARE_MODELS[model];
+        updates.model = model;
+        updates.capabilities = info.supportedMetrics;
+        updates.vocMode = info.vocField;
+      }
+      const { Device, User } = getModels();
+      if (ownerUserId !== undefined) {
+        if (ownerUserId === null || ownerUserId === '') {
+          updates.ownerUserId = null;
+          updates.pairingStatus = 'unpaired';
+        } else {
+          const owner = await User.findById(String(ownerUserId).trim());
+          if (!owner || owner.accountStatus === 'deleted') {
+            return res.status(400).json({ error: 'invalid_owner', message: 'Selected owner user does not exist.' });
+          }
+          updates.ownerUserId = String(owner._id);
+          updates.pairingStatus = 'paired';
+        }
+      }
       const device = await Device.findOneAndUpdate(
         { deviceId: req.params.deviceId },
         { $set: updates },
         { new: true }
       );
       if (!device) return res.status(404).json({ error: 'not_found', message: 'Device not found.' });
-      res.json({ device: formatDevice(device) });
+      res.json({ device: { ...formatDevice(device), serialNumber: device.deviceId, ownerUserId: device.ownerUserId, pairingStatus: device.pairingStatus } });
     } catch (err) {
       console.error('Update device registry error:', err);
       res.status(500).json({ error: 'server_error', message: 'Could not update the device.' });
+    }
+  });
+
+  router.delete('/admin/devices/:deviceId', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const deviceId = req.params.deviceId;
+      const { Device, PairingToken, Reading, Alert, OperationalLog } = getModels();
+      const device = await Device.findOne({ deviceId }).lean();
+      if (!device) return res.status(404).json({ error: 'not_found', message: 'Monitor not found.' });
+
+      await Promise.all([
+        PairingToken.deleteMany({ deviceId }),
+        Reading.deleteMany({ deviceId }),
+        Alert.deleteMany({ deviceId }),
+        Device.deleteOne({ deviceId }),
+      ]);
+      await OperationalLog.create({
+        category: 'admin',
+        outcome: 'device_deleted',
+        deviceIdMasked: maskDeviceId(deviceId),
+        message: 'Admin deleted monitor and its associated readings.',
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Admin delete device error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not delete monitor.' });
     }
   });
 
