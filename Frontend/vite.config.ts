@@ -7,14 +7,18 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 const frontendDir = path.dirname(fileURLToPath(import.meta.url));
+const buildVersion = `${new Date().toISOString().replace(/[:.]/g, '-')}`;
 
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(buildVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'sw-push.js'],
         manifest: {
           id: '/',
@@ -119,6 +123,13 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify({version: buildVersion, builtAt: new Date().toISOString()}),
+              'utf8'
+            );
           }
         },
       },

@@ -53,8 +53,9 @@ export function MobileBottomNav({
         );
       })}
 
-      <a
-        href="/store"
+      <button
+        type="button"
+        onClick={() => onSelectTab('shop')}
         aria-current={activeTab === 'shop' ? 'page' : undefined}
         className={`relative h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
           activeTab === 'shop'
@@ -64,7 +65,7 @@ export function MobileBottomNav({
       >
         <ShoppingBag className="w-5 h-5" aria-hidden="true" />
         <span className="truncate max-w-full px-0.5">Shop</span>
-      </a>
+      </button>
 
       <button
         type="button"

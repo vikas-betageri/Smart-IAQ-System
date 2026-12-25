@@ -22,7 +22,7 @@
       ]
     },
     {
-      "source": "/(index\\.html|sw\\.js|sw-push\\.js|registerSW\\.js|manifest\\.webmanifest)",
+      "source": "/(index\\.html|version\\.json|sw\\.js|sw-push\\.js|registerSW\\.js|manifest\\.webmanifest)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]

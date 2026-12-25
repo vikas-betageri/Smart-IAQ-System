@@ -102,18 +102,12 @@ export function AdminDashboardView() {
     setLoading(true);
     setError('');
     try {
-      const [ov, us, dv, fb, tk] = await Promise.all([
-        api.get('/admin/overview'),
-        api.get('/admin/users'),
-        api.get('/admin/devices'),
-        api.get('/admin/feedback'),
-        api.get('/admin/tickets'),
-      ]);
-      setOverview(ov);
-      setUsers(us.users || []);
-      setDevices(dv.devices || []);
-      setFeedbackItems(fb.feedback || []);
-      setTickets(tk.tickets || []);
+      const data = await api.get('/admin/bootstrap');
+      setOverview(data.overview || null);
+      setUsers(data.users || []);
+      setDevices(data.devices || []);
+      setFeedbackItems(data.feedback || []);
+      setTickets(data.tickets || []);
     } catch (err) {
       setError(err.message || 'Could not load admin dashboard.');
     } finally {
@@ -402,6 +396,19 @@ export function AdminDashboardView() {
 
       {loading && !overview ? (
         <LoadingSkeleton rows={3} />
+      ) : !overview ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-[#242428] bg-white dark:bg-[#121214] p-6 text-center space-y-3">
+          <p className="text-sm text-slate-600 dark:text-zinc-300">
+            Admin statistics could not be loaded right now.
+          </p>
+          <button
+            type="button"
+            onClick={loadAll}
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-xl bg-[#0F6B52] text-white text-sm font-semibold"
+          >
+            <RefreshCw className="w-4 h-4" /> Retry
+          </button>
+        </div>
       ) : (
         <>
           {/* OVERVIEW TAB */}

@@ -61,6 +61,7 @@ export function createApp() {
           const base = path.basename(filePath);
           if (
             base === 'index.html' ||
+            base === 'version.json' ||
             base === 'sw.js' ||
             base === 'sw-push.js' ||
             base === 'registerSW.js' ||

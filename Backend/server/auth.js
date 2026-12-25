@@ -2,11 +2,22 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 
-const FALLBACK_JWT_SECRET = crypto.randomBytes(32).toString('hex');
+const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+let warnedMissingSecret = false;
 function getJwtSecret() {
-  return process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16
-    ? process.env.JWT_SECRET.trim()
-    : FALLBACK_JWT_SECRET;
+  const configured = process.env.JWT_SECRET?.trim();
+  if (configured && configured.length >= 16) return configured;
+  // In serverless environments where cold starts spin up separate instances, derive a deterministic
+  // fallback from MONGODB_URI so tokens issued by one instance remain valid on another.
+  const dbUri = process.env.MONGODB_URI?.trim();
+  if (dbUri) {
+    if (!warnedMissingSecret) {
+      warnedMissingSecret = true;
+      console.warn('JWT_SECRET is missing or shorter than 16 chars; using deterministic fallback derived from MONGODB_URI.');
+    }
+    return crypto.createHmac('sha256', 'smartiaq-jwt-fallback-v1').update(dbUri).digest('hex');
+  }
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 
 export const REFRESH_COOKIE_NAME = 'smartiaq_refresh';
@@ -37,7 +48,7 @@ export function signAccessToken(user) {
   return jwt.sign(
     { sub: String(user._id), email: user.email, type: 'access' },
     getJwtSecret(),
-    { expiresIn: '2h' }
+    { expiresIn: '1d' }
   );
 }
 
@@ -45,7 +56,7 @@ export function signRefreshToken(user) {
   return jwt.sign(
     { sub: String(user._id), type: 'refresh' },
     getJwtSecret(),
-    { expiresIn: '7d' }
+    { expiresIn: '30d' }
   );
 }
 
@@ -60,7 +71,7 @@ export function setRefreshCookie(res, token) {
     sameSite: 'none',
     partitioned: true,
     path: '/api/v1/auth',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    maxAge: 30 * 24 * 60 * 60 * 1000,
   });
 }
 

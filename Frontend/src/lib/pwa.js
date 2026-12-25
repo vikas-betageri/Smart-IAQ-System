@@ -3,6 +3,9 @@ import { registerSW } from 'virtual:pwa-register';
 import { api } from './api.js';
 
 let swInitialized = false;
+let updateSwFn = null;
+let swRegistrationRef = null;
+const swRefreshListeners = new Set();
 
 export function registerServiceWorker() {
   if (swInitialized || typeof window === 'undefined' || !('serviceWorker' in navigator)) {
@@ -10,10 +13,17 @@ export function registerServiceWorker() {
   }
   swInitialized = true;
   try {
-    registerSW({
+    updateSwFn = registerSW({
       immediate: true,
-      onRegisteredSW() {
-        // Service worker active for offline caching and push events
+      onNeedRefresh() {
+        for (const listener of swRefreshListeners) listener(true);
+      },
+      onRegisteredSW(_swUrl, registration) {
+        if (registration) {
+          swRegistrationRef = registration;
+          // Proactively check for updates whenever the user enters the app
+          registration.update().catch(() => {});
+        }
       },
       onRegisterError(err) {
         console.warn('Service worker registration skipped:', err?.message || err);
@@ -22,6 +32,88 @@ export function registerServiceWorker() {
   } catch (err) {
     console.warn('Service worker initialization skipped:', err?.message || err);
   }
+}
+
+export function useAppUpdate() {
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
+
+  const checkForUpdate = useCallback(async () => {
+    try {
+      if (swRegistrationRef) {
+        swRegistrationRef.update().catch(() => {});
+      }
+      if (!currentVersion) return;
+      const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.version && data.version !== currentVersion) {
+        setUpdateAvailable(true);
+      }
+    } catch {
+      // Offline or transient error — ignore silently
+    }
+  }, [currentVersion]);
+
+  useEffect(() => {
+    const listener = (needed) => {
+      if (needed) setUpdateAvailable(true);
+    };
+    swRefreshListeners.add(listener);
+    checkForUpdate();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkForUpdate();
+    };
+    const onFocus = () => checkForUpdate();
+    const onOnline = () => checkForUpdate();
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
+    const interval = setInterval(checkForUpdate, 5 * 60 * 1000);
+
+    return () => {
+      swRefreshListeners.delete(listener);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
+      clearInterval(interval);
+    };
+  }, [checkForUpdate]);
+
+  const applyUpdate = useCallback(async () => {
+    setUpdating(true);
+    try {
+      if (typeof caches !== 'undefined') {
+        const names = await caches.keys().catch(() => []);
+        await Promise.all(names.map((name) => caches.delete(name).catch(() => {})));
+      }
+      if (updateSwFn) {
+        await Promise.race([
+          updateSwFn(true),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } else if (swRegistrationRef?.waiting) {
+        swRegistrationRef.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+    } catch {
+      // Proceed to reload regardless
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('v', String(Date.now()));
+    window.location.replace(url.toString());
+  }, []);
+
+  return {
+    updateAvailable: updateAvailable && !dismissed,
+    updating,
+    applyUpdate,
+    dismissUpdate: () => setDismissed(true),
+    checkForUpdate,
+  };
 }
 
 function urlBase64ToUint8Array(base64String) {

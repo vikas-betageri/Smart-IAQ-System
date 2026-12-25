@@ -15,9 +15,9 @@ import {
   Wind,
   X,
 } from 'lucide-react';
-import { api, setAccessToken } from './lib/api.js';
+import { api, setAccessToken, setUnauthorizedHandler } from './lib/api.js';
 import { I18nProvider, useI18n } from './lib/i18n.js';
-import { registerServiceWorker, useOnlineStatus, usePWAInstall, usePushNotifications } from './lib/pwa.js';
+import { registerServiceWorker, useAppUpdate, useOnlineStatus, usePWAInstall, usePushNotifications } from './lib/pwa.js';
 import { AuthViews } from './components/AuthViews.jsx';
 import { DashboardView } from './components/DashboardView.jsx';
 import { DevicesView, PairDeviceModal } from './components/DevicesView.jsx';
@@ -28,7 +28,7 @@ import { AdminDashboardView } from './components/AdminDashboardView.jsx';
 import { CommerceAdminView } from './components/CommerceAdminView.jsx';
 import { HelpView } from './components/HelpView.jsx';
 import { LanguageSelect, LoadingSkeleton, ThemeToggleButton } from './components/SharedUI.jsx';
-import { MobileAppActionCard, MobileInstallGuideModal, NotificationPermissionPrompt, OfflineIndicator } from './components/PWAUI.jsx';
+import { AppUpdateModal, MobileAppActionCard, MobileInstallGuideModal, NotificationPermissionPrompt, OfflineIndicator } from './components/PWAUI.jsx';
 import { MobileBottomNav } from './components/MobileBottomNav.jsx';
 import { Storefront } from './components/Storefront.jsx';
 
@@ -73,8 +73,12 @@ function SmartIAQShell({
   const { t } = useI18n();
   const [page, setPage] = useState(() => {
     if (typeof window !== 'undefined') {
+      const path = window.location.pathname.replace(/\/+$/, '') || '/';
+      if (path === '/store' || path === '/product' || path === '/cart' || path === '/checkout') {
+        return 'shop';
+      }
       const requested = new URLSearchParams(window.location.search).get('view');
-      const allowed = ['dashboard', 'devices', 'history', 'alerts', 'settings', 'help', 'admin', 'commerce'];
+      const allowed = ['dashboard', 'devices', 'history', 'alerts', 'settings', 'help', 'admin', 'commerce', 'shop'];
       if (requested && allowed.includes(requested)) return requested;
     }
     return 'dashboard';
@@ -99,15 +103,22 @@ function SmartIAQShell({
 
   useEffect(() => {
     if (user) {
-      const requested = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('view') : null;
-      const allowed = ['dashboard', 'devices', 'history', 'alerts', 'settings', 'help', 'admin', 'commerce'];
-      if (requested && allowed.includes(requested)) {
-        if ((requested === 'admin' || requested === 'commerce') && user.role !== 'admin') {
-          setPage('dashboard');
-        } else {
-          setPage(requested);
+      if (typeof window !== 'undefined') {
+        const path = window.location.pathname.replace(/\/+$/, '') || '/';
+        if (path === '/store' || path === '/product' || path === '/cart' || path === '/checkout') {
+          setPage('shop');
+          return;
         }
-        return;
+        const requested = new URLSearchParams(window.location.search).get('view');
+        const allowed = ['dashboard', 'devices', 'history', 'alerts', 'settings', 'help', 'admin', 'commerce', 'shop'];
+        if (requested && allowed.includes(requested)) {
+          if ((requested === 'admin' || requested === 'commerce') && user.role !== 'admin') {
+            setPage('dashboard');
+          } else {
+            setPage(requested);
+          }
+          return;
+        }
       }
       setPage(user.role === 'admin' ? 'admin' : 'dashboard');
     }
@@ -122,10 +133,19 @@ function SmartIAQShell({
   }
 
   if (!user) {
+    if (page === 'shop') {
+      return (
+        <Storefront
+          user={null}
+          onAuthSuccess={(token, authedUser) => handleAuthSuccess(token, authedUser)}
+          onNavigate={(nextPage) => setPage(nextPage)}
+        />
+      );
+    }
     return (
       <AuthViews
         onAuthSuccess={(token, authedUser) => {
-          setPage('dashboard');
+          setPage(authedUser?.role === 'admin' ? 'admin' : 'dashboard');
           handleAuthSuccess(token, authedUser);
         }}
       />
@@ -153,6 +173,14 @@ function SmartIAQShell({
   const navigate = (nextPage) => {
     setPage(nextPage);
     setMobileMoreOpen(false);
+    try {
+      const nextUrl = nextPage === 'shop' ? '/store' : nextPage === 'dashboard' ? '/app' : `/app?view=${encodeURIComponent(nextPage)}`;
+      if (window.location.pathname + window.location.search !== nextUrl) {
+        window.history.pushState({}, '', nextUrl);
+      }
+    } catch {
+      // ignore history errors
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -182,13 +210,14 @@ function SmartIAQShell({
         </div>
 
         <div className="p-4">
-          <a
-            href="/store"
-            className="mb-2 flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#2C2C31] dark:text-zinc-200 dark:hover:bg-[#1E1E22]"
+          <button
+            type="button"
+            onClick={() => navigate('shop')}
+            className="mb-2 w-full flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-[#2C2C31] dark:text-zinc-200 dark:hover:bg-[#1E1E22]"
           >
             <ShoppingBag className="h-4 w-4" aria-hidden="true" />
             <span>Shop monitor</span>
-          </a>
+          </button>
           <button
             type="button"
             onClick={() => setPairModalOpen(true)}
@@ -391,6 +420,15 @@ function SmartIAQShell({
             />
           )}
 
+          {page === 'shop' && (
+            <Storefront
+              embedded
+              user={user}
+              onAuthSuccess={handleAuthSuccess}
+              onNavigate={navigate}
+            />
+          )}
+
           {page === 'help' && (
             <HelpView
               devices={devices}
@@ -441,13 +479,14 @@ function SmartIAQShell({
               <ThemeToggleButton />
             </div>
 
-            <a
-              href="/store"
-              className="flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-800 hover:bg-slate-50 dark:text-zinc-200 dark:hover:bg-[#1B1B1E]"
+            <button
+              type="button"
+              onClick={() => navigate('shop')}
+              className="w-full flex min-h-[48px] items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-800 hover:bg-slate-50 dark:text-zinc-200 dark:hover:bg-[#1B1B1E]"
             >
               <ShoppingBag className="h-4 w-4 text-slate-500 dark:text-zinc-400" aria-hidden="true" />
               <span>Shop monitor</span>
-            </a>
+            </button>
 
             {user.role === 'admin' && (
               <button
@@ -533,6 +572,7 @@ function SmartIAQApp() {
 
   const isOnline = useOnlineStatus();
   const pwaInstall = usePWAInstall();
+  const appUpdate = useAppUpdate();
   const handlePreferencesUpdated = useCallback((prefs) => {
     setUser((u) => (u ? { ...u, preferences: prefs } : u));
   }, []);
@@ -540,6 +580,15 @@ function SmartIAQApp() {
 
   useEffect(() => {
     registerServiceWorker();
+    setUnauthorizedHandler(() => {
+      setAccessToken(null);
+      setUser(null);
+      setDevices([]);
+      setAlerts([]);
+      setLatestPayload(null);
+      setSelectedDeviceId(null);
+    });
+    return () => setUnauthorizedHandler(null);
   }, []);
 
   // Keep <html class="dark"> and <html lang="..."> synced
@@ -654,7 +703,9 @@ function SmartIAQApp() {
   useEffect(() => {
     if (!user) return;
     const timer = setInterval(() => {
-      loadWorkspaceData();
+      if (document.visibilityState === 'visible') {
+        loadWorkspaceData();
+      }
     }, 25000);
     return () => clearInterval(timer);
   }, [user, loadWorkspaceData]);
@@ -697,6 +748,12 @@ function SmartIAQApp() {
       theme={theme}
       setTheme={handleThemeChange}
     >
+      <AppUpdateModal
+        open={appUpdate.updateAvailable}
+        updating={appUpdate.updating}
+        onUpdate={appUpdate.applyUpdate}
+        onDismiss={appUpdate.dismissUpdate}
+      />
       <SmartIAQShell
         booting={booting}
         user={user}
@@ -724,21 +781,5 @@ function SmartIAQApp() {
 }
 
 export default function App() {
-  const path = window.location.pathname.replace(/\/+$/, '') || '/';
-  const commercePaths = [
-    '/store',
-    '/product',
-    '/cart',
-    '/checkout',
-    '/orders',
-    '/support',
-    '/warranty',
-    '/returns',
-    '/contact',
-    '/order-confirmation',
-  ];
-  if (commercePaths.some((route) => path === route || path.startsWith(`${route}/`))) {
-    return <Storefront />;
-  }
   return <SmartIAQApp />;
 }

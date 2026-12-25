@@ -164,6 +164,137 @@ export function createApiRouter() {
     });
   });
 
+  // Single-request bootstrap for the Admin Dashboard (avoids parallel serverless cold starts)
+  router.get('/admin/bootstrap', authMiddleware, requireAdmin, async (req, res) => {
+    try {
+      const { User, Device, Reading, Alert, Order, SupportTicket, Feedback } = getModels();
+      const customerQuery = { accountStatus: { $ne: 'deleted' }, role: { $ne: 'admin' } };
+
+      const [
+        users,
+        devices,
+        readingsCount,
+        activeAlertsCount,
+        ordersCount,
+        openTicketsCount,
+        recentReadings,
+        feedbackItems,
+        tickets,
+      ] = await Promise.all([
+        User.find({ accountStatus: { $ne: 'deleted' } }).sort({ createdAt: -1 }).limit(500).lean(),
+        Device.find({}).sort({ createdAt: -1 }).limit(500).lean(),
+        Reading.countDocuments(),
+        Alert.countDocuments({ state: { $in: ['active', 'acknowledged'] } }),
+        Order.countDocuments(),
+        SupportTicket.countDocuments({ status: 'open' }),
+        Reading.find({}).sort({ timestamp: -1 }).limit(10).lean(),
+        Feedback.find({}).sort({ createdAt: -1 }).limit(200).lean(),
+        SupportTicket.find({}).sort({ createdAt: -1 }).limit(100).lean(),
+      ]);
+
+      const readingCounts = Object.fromEntries(
+        await Promise.all(
+          devices.map(async (d) => [d.deviceId, await Reading.countDocuments({ deviceId: d.deviceId })])
+        )
+      );
+
+      const userMap = Object.fromEntries(
+        users.map((u) => [String(u._id), { id: String(u._id), name: u.name, email: u.email }])
+      );
+      const deviceCountByOwner = {};
+      for (const dev of devices) {
+        if (dev.ownerUserId) {
+          deviceCountByOwner[dev.ownerUserId] = (deviceCountByOwner[dev.ownerUserId] || 0) + 1;
+        }
+      }
+      const deviceNames = Object.fromEntries(devices.map((d) => [d.deviceId, d.friendlyName]));
+
+      const customers = users.filter((u) => u.role !== 'admin');
+      const pendingUsers = users.filter((u) => u.accountStatus === 'pending_approval');
+      const newFeedbackCount = feedbackItems.filter((f) => f.status === 'new').length;
+
+      res.json({
+        overview: {
+          stats: {
+            customers: customers.length,
+            pendingUsers: pendingUsers.length,
+            devices: devices.length,
+            pairedDevices: devices.filter((d) => d.pairingStatus === 'paired').length,
+            readings: readingsCount,
+            activeAlerts: activeAlertsCount,
+            orders: ordersCount,
+            openTickets: openTicketsCount,
+            feedbackCount: feedbackItems.length,
+            newFeedback: newFeedbackCount,
+          },
+          pendingCustomers: pendingUsers.slice(0, 20).map((u) => ({
+            id: String(u._id),
+            name: u.name,
+            email: u.email,
+            accountStatus: u.accountStatus || 'pending_approval',
+            createdAt: u.createdAt,
+          })),
+          recentCustomers: customers.slice(0, 8).map((u) => ({
+            id: String(u._id),
+            name: u.name,
+            email: u.email,
+            role: u.role || 'customer',
+            accountStatus: u.accountStatus || 'active',
+            createdAt: u.createdAt,
+          })),
+          recentFeedback: feedbackItems.slice(0, 6).map((item) => ({
+            id: String(item._id),
+            rating: item.rating,
+            category: item.category,
+            message: item.message,
+            status: item.status,
+            createdAt: item.createdAt,
+            customer: userMap[item.userId] || null,
+          })),
+          recentTickets: tickets.slice(0, 6).map((ticket) => ({
+            id: String(ticket._id),
+            subject: ticket.subject,
+            status: ticket.status,
+            createdAt: ticket.createdAt,
+            customer: userMap[ticket.userId] || null,
+          })),
+          recentReadings: recentReadings.map((reading) => ({
+            deviceId: reading.deviceId,
+            deviceName: deviceNames[reading.deviceId] || maskDeviceId(reading.deviceId),
+            timestamp: reading.timestamp,
+            pm25: reading.pm25,
+            voc: reading.voc ?? reading.vocIndex,
+            co2: reading.co2,
+          })),
+        },
+        users: users.map((u) => ({
+          ...sanitizeUser(u),
+          deviceCount: deviceCountByOwner[String(u._id)] || 0,
+        })),
+        devices: devices.map((device) => ({
+          ...formatDevice(device),
+          serialNumber: device.deviceId,
+          ownerUserId: device.ownerUserId,
+          owner: device.ownerUserId ? userMap[device.ownerUserId] || null : null,
+          pairingStatus: device.pairingStatus,
+          readingCount: readingCounts[device.deviceId] || 0,
+        })),
+        feedback: feedbackItems.map((item) => ({
+          ...item,
+          id: String(item._id),
+          customer: userMap[item.userId] || null,
+        })),
+        tickets: tickets.map((ticket) => ({
+          ...ticket,
+          customer: userMap[ticket.userId] || null,
+        })),
+      });
+    } catch (err) {
+      console.error('Admin bootstrap error:', err);
+      res.status(500).json({ error: 'server_error', message: 'Could not load admin dashboard.' });
+    }
+  });
+
   router.get('/admin/overview', authMiddleware, requireAdmin, async (req, res) => {
     try {
       const { User, Device, Reading, Alert, Order, SupportTicket, Feedback } = getModels();
