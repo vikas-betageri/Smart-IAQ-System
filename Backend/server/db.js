@@ -1,9 +1,27 @@
 import mongoose from 'mongoose';
+import { MongoClient } from 'mongodb';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import dns from 'dns';
 
 let usingMongo = false;
+
+function isProductionEnv() {
+  return process.env.NODE_ENV === 'production';
+}
+
+// Atlas SRV records occasionally resolve to IPv6-only hosts on networks without IPv6 routing;
+// Node 17+ no longer reorders results, so prefer IPv4 first to keep Atlas connections reliable.
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // Ignore on runtimes that do not support result ordering
+}
+
+function getConfiguredDbName() {
+  return process.env.MONGODB_DB_NAME?.trim() || 'smart_iaq';
+}
 
 // --- Mongoose Schemas (MERN Standard) ---
 const userSchema = new mongoose.Schema(
@@ -444,14 +462,62 @@ const LocalModels = {
 
 export async function connectDatabase() {
   const uri = process.env.MONGODB_URI?.trim();
+  const dbName = getConfiguredDbName();
+  const isProduction = isProductionEnv();
   if (uri) {
     try {
-      await mongoose.connect(uri, { serverSelectionTimeoutMS: 4000 });
+      await mongoose.connect(uri, {
+        dbName,
+        serverSelectionTimeoutMS: 5000,
+        connectTimeoutMS: 5000,
+        heartbeatFrequencyMS: 5000,
+      });
       usingMongo = true;
-      console.log('Connected to MongoDB via MONGODB_URI');
+      console.log(`Connected to MongoDB via MONGODB_URI (database: ${mongoose.connection.name})`);
       return { engine: 'mongodb' };
     } catch (err) {
-      console.warn('Could not connect to MONGODB_URI, falling back to local persistent document store:', err.message);
+      // Some Atlas clusters reject TLS for the SRV hostname aliases (e.g. ac-xxxx-shard-00-00.*)
+      // with "tlsv1 alert internal error" while accepting the canonical replica-set hostnames.
+      // Resolve the canonical hostnames via an unauthenticated hello and retry with those.
+      let detail = err.message;
+      if (isTlsAlertError(err) && !err.__sniRetryDone) {
+        try {
+          const canonicalUri = await resolveCanonicalAtlasUri(uri);
+          if (canonicalUri) {
+            console.warn('Retrying MongoDB connection with canonical Atlas hostnames.');
+            try {
+              await mongoose.connect(canonicalUri, {
+                dbName,
+                serverSelectionTimeoutMS: 8000,
+                connectTimeoutMS: 8000,
+                heartbeatFrequencyMS: 5000,
+              });
+            } catch (retryErr) {
+              let retryDetail = retryErr.message;
+              const servers = retryErr?.reason?.servers;
+              if (servers && typeof servers.forEach === 'function') {
+                const nodeErrors = [];
+                servers.forEach((desc) => {
+                  const msg = desc?.error?.message || desc?.type || '';
+                  if (msg) nodeErrors.push(`${desc.address || 'node'}: ${String(msg).split('\n')[0]}`);
+                });
+                if (nodeErrors.length) retryDetail = `${retryDetail} (${nodeErrors.join('; ')})`;
+              }
+              throw new Error(retryDetail);
+            }
+            usingMongo = true;
+            console.log(`Connected to MongoDB via MONGODB_URI (database: ${mongoose.connection.name})`);
+            return { engine: 'mongodb' };
+          }
+        } catch (retryErr) {
+          detail = `${detail} | canonical retry: ${retryErr.message}`;
+        }
+      }
+      if (isProduction) {
+        // Never silently serve an ephemeral local store in production
+        throw new Error(`Could not connect to MONGODB_URI: ${detail}`);
+      }
+      console.warn('Could not connect to MONGODB_URI, falling back to local persistent document store:', detail);
     }
   } else {
     try {
@@ -464,14 +530,159 @@ export async function connectDatabase() {
     }
   }
 
+  if (isProduction) {
+    // Production requires a real database; never fall back to the ephemeral local store.
+    throw new Error('MONGODB_URI is not set. In production the app requires MongoDB (set MONGODB_URI).');
+  }
   loadLocalStore();
   usingMongo = false;
   console.log('Using local persistent document store (.data/smartiaq_db.json). Set MONGODB_URI to connect external MongoDB.');
   return { engine: 'local_document_store' };
 }
 
+function isTlsAlertError(err) {
+  const parts = [err?.message || '', err?.cause?.message || ''];
+  const servers = err?.reason?.servers;
+  if (servers && typeof servers.forEach === 'function') {
+    servers.forEach((desc) => {
+      if (desc?.error?.message) parts.push(desc.error.message);
+      if (desc?.error?.cause?.message) parts.push(desc.error.cause.message);
+    });
+  }
+  return /TLSV1_ALERT_INTERNAL_ERROR|alert number 80|tlsv1 alert internal/i.test(parts.join(' '));
+}
+
+// For an Atlas mongodb+srv:// URI whose SRV hostnames are rejected at the TLS layer,
+// discover the canonical shard hostnames (e.g. mtm-aws-aps1-1-m0-19-shard-00-00.uxrhl.mongodb.net)
+// by following the recursive DNS answer chain (some alias A records are plain A records, so a
+// plain A lookup loses the canonical name; a recursive resolver such as Google DoH returns it).
+async function discoverCanonicalHost(aliasHost) {
+  const endpoint = `https://dns.google/resolve?name=${encodeURIComponent(aliasHost)}&type=A`;
+  const res = await fetch(endpoint, { signal: AbortSignal.timeout(6000) });
+  if (!res.ok) return null;
+  const data = await res.json();
+  const answers = Array.isArray(data.Answer) ? data.Answer : [];
+  // The canonical MongoDB hostname is the first answer whose type is A/AAAA/CNAME and name is under mongodb.net
+  for (const answer of answers) {
+    if (typeof answer.data === 'string' && answer.data.endsWith('.mongodb.net.')) {
+      return answer.data.replace(/\.$/, '');
+    }
+  }
+  return null;
+}
+
+async function resolveCanonicalAtlasUri(srvUri) {
+  const match = /^mongodb\+srv:\/\/([^@]+@)?([^/?]+)(\/?[^?]*)?(\?.*)?$/.exec(srvUri);
+  if (!match) return null;
+  const credentials = match[1] || '';
+  const srvHost = match[2];
+  const dbPath = match[3] && match[3] !== '/' ? match[3] : '/';
+  const query = match[4] || '';
+
+  const srvRecords = await dns.promises
+    .resolveSrv(`_mongodb._tcp.${srvHost}`)
+    .catch(() => []);
+  if (!srvRecords.length) return null;
+
+  let txtOptions = '';
+  try {
+    const txt = await dns.promises.resolveTxt(srvHost);
+    txtOptions = txt.flat().join('&').replace(/^&+|&+$/g, '');
+  } catch {
+    // TXT record is optional
+  }
+
+  const canonicalHosts = [];
+  for (const record of srvRecords) {
+    const canonical = await discoverCanonicalHost(record.name).catch(() => null);
+    if (canonical) canonicalHosts.push(`${canonical}:${record.port}`);
+  }
+  if (canonicalHosts.length === 0) return null;
+
+  // Validate that at least one canonical host accepts a TLS/Mongo handshake before using it.
+  for (const hostPort of canonicalHosts) {
+    const probe = new MongoClient(`mongodb://${hostPort}/?directConnection=true&tls=true`, {
+      serverSelectionTimeoutMS: 6000,
+      connectTimeoutMS: 6000,
+    });
+    try {
+      await probe.connect();
+      const hello = await probe.db('admin').command({ hello: 1 });
+      await probe.close().catch(() => {});
+      if (Array.isArray(hello.hosts) && hello.hosts.length > 0) {
+        // The SRV TXT replicaSet name can be stale after an Atlas maintenance event;
+        // trust the set name reported by the live node instead.
+        const queryParts = [
+          txtOptions.replace(/(^|&)replicaSet=[^&]*/g, '').replace(/^&+|&+$/g, ''),
+          query.replace(/^\?/, '').replace(/(^|&)replicaSet=[^&]*/g, '').replace(/^&+|&+$/g, ''),
+          hello.setName ? `replicaSet=${hello.setName}` : '',
+        ]
+          .filter(Boolean)
+          .join('&');
+        return `mongodb://${credentials}${hello.hosts.join(',')}${dbPath}${queryParts ? `?${queryParts}` : ''}`;
+      }
+    } catch {
+      await probe.close().catch(() => {});
+    }
+  }
+  return null;
+}
+
+// Probe a MongoDB URI (e.g. Atlas) and report what is visible in it: the cluster's
+// connection status (ok / paused) plus every collection with its document count.
+// Returns { ok, nodes, collections } and throws a descriptive Error on failure.
+export async function inspectDatabase(uri, options = {}) {
+  const timeoutMS = options.serverSelectionTimeoutMS ?? 8000;
+  const dbNameHint = options.dbName || getConfiguredDbName();
+  const client = new MongoClient(uri, { serverSelectionTimeoutMS: timeoutMS, connectTimeoutMS: timeoutMS });
+  const describeNodes = () => {
+    const servers = client.topology?.description?.servers;
+    if (!servers) return [];
+    return Array.from(servers.values()).map(
+      (d) => `${d.address} [${d.type}]${d.error ? ` ${String(d.error.message).split('\n')[0]}` : ''}`,
+    );
+  };
+
+  try {
+    await client.connect();
+    const nodes = describeNodes();
+    const admin = client.db('admin');
+    let hello = null;
+    try {
+      hello = await admin.command({ hello: 1 });
+    } catch {
+      // hello may be restricted; not fatal for listing databases
+    }
+    const { databases } = await admin.command({ listDatabases: 1, nameOnly: true });
+    const collections = [];
+    for (const info of databases.filter((d) => !['admin', 'local', 'config'].includes(d.name))) {
+      const names = await client.db(info.name).listCollections({}, { nameOnly: true }).toArray();
+      const withCounts = await Promise.all(
+        names.map(async (c) => ({
+          name: c.name,
+          count: await client.db(info.name).collection(c.name).estimatedDocumentCount(),
+        })),
+      );
+      collections.push({ database: info.name, collections: withCounts });
+    }
+    return { ok: true, dbNameHint, hello: hello ? { isWritablePrimary: hello.isWritablePrimary, setName: hello.setName, localTime: hello.localTime } : null, nodes, collections };
+  } catch (err) {
+    const nodes = describeNodes();
+    const head = String(err.message || err).split('\n')[0];
+    const cause = err.cause?.message ? ` | cause: ${String(err.cause.message).split('\n')[0]}` : '';
+    const detail = nodes.length ? ` | nodes: ${nodes.join('; ')}` : '';
+    throw new Error(`${head}${cause}${detail}`);
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
 export function getDbEngine() {
   return usingMongo ? 'mongodb' : 'local_document_store';
+}
+
+export function getDatabaseName() {
+  return usingMongo ? mongoose.connection.name : null;
 }
 
 export function getModels() {

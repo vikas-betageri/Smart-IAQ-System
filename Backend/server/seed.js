@@ -7,13 +7,18 @@ const DEMO_DEVICE_IDS = [
   'IAQ-P1-7731D9',
 ];
 
-export async function removeDemoData() {
+// Demo records created by earlier local preview sessions. The demo seed script uses the
+// `demo.` email prefix below, so it is excluded from cleanup to keep its data intact.
+export const DEMO_EMAIL = 'demo@smartiaq.local';
+export const DEMO_EMAIL_PREFIX = 'demo.';
+
+export async function removeLegacyDemoData() {
   const { User, Device, PairingToken, Reading, Alert, OperationalLog } = getModels();
-  const demoUsers = await User.find({ email: 'demo@smartiaq.local' }).lean();
+  const demoUsers = await User.find({ email: DEMO_EMAIL }).lean();
   const demoUserIds = demoUsers.map((user) => String(user._id));
 
   await Promise.all([
-    User.deleteMany({ email: 'demo@smartiaq.local' }),
+    User.deleteMany({ email: DEMO_EMAIL }),
     Device.deleteMany({ deviceId: { $in: DEMO_DEVICE_IDS } }),
     PairingToken.deleteMany({ deviceId: { $in: DEMO_DEVICE_IDS } }),
     Reading.deleteMany({ deviceId: { $in: DEMO_DEVICE_IDS } }),
@@ -35,6 +40,13 @@ export async function removeDemoData() {
       PushSubscription.deleteMany({ userId: { $in: demoUserIds } }),
     ]);
   }
+}
+
+// Startup cleanup: removes only the legacy preview demo data (demo@smartiaq.local and the
+// IAQ-* preview devices). Data created by `npm run seed` (the `demo.` email prefix and DEMO-*
+// devices) is left intact so seeded demo accounts keep working after a server restart.
+export async function removeDemoData() {
+  await removeLegacyDemoData();
 }
 
 export async function ensureProductCatalog() {

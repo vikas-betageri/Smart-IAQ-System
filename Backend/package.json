@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
+    "seed": "node scripts/seed-demo-data.js",
+    "db:check": "node scripts/check-db.js",
+    "jwt:secret": "node scripts/gen-jwt-secret.mjs",
     "build": "npm --prefix ../Frontend run build",
     "preview": "npm --prefix ../Frontend run preview",
     "clean": "npm --prefix ../Frontend run clean",
@@ -17,6 +20,7 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "jsonwebtoken": "^9.0.3",
+    "mongodb": "^7.9.1",
     "mongoose": "^9.13.4",
     "web-push": "^4.0.0"
   },

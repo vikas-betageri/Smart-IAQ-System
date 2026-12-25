@@ -1,5 +1,6 @@
 import express from 'express';
 import compression from 'compression';
+import fs from 'fs';
 import { createRequire } from 'node:module';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -67,6 +68,9 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(frontendDir, 'dist');
+    if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+      throw new Error(`Frontend build output not found at ${distDir}. Run \`npm run build\` first.`);
+    }
     app.use(
       express.static(distDir, {
         maxAge: '1y',

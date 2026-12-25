@@ -10,7 +10,7 @@ import {
   evaluateMetricStatus,
   maskDeviceId,
 } from '../config.js';
-import { getDbEngine, getModels } from '../db.js';
+import { getDatabaseName, getDbEngine, getModels } from '../db.js';
 import {
   REFRESH_COOKIE_NAME,
   clearRefreshCookie,
@@ -145,6 +145,7 @@ export function createApiRouter() {
       status: 'ok',
       service: 'smart-iaq-api',
       dbEngine: getDbEngine(),
+      database: getDatabaseName(),
       timestamp: new Date().toISOString(),
     });
   });

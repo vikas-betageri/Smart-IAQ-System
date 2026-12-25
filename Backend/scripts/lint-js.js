@@ -6,6 +6,7 @@ import * as esbuild from 'esbuild';
 const backendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const roots = [
   path.join(backendDir, 'server.js'),
+  path.join(backendDir, 'api'),
   path.join(backendDir, 'server'),
   path.resolve(backendDir, '../Frontend/src'),
 ];

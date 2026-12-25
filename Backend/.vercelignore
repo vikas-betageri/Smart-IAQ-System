@@ -1,0 +1,8 @@
+# Vercel uploads everything here (Frontend included, so the /api function can serve the built
+# SPA from Frontend/dist). Skip local-only artifacts; installCommand/buildCommand regenerate deps.
+.data
+.env
+.env.*
+*.log
+scripts
+node_modules
